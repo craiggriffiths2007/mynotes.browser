@@ -1,7 +1,9 @@
-// Tokens stay in memory unless the user opts in to tab-scoped session restoration. Never use localStorage or send them to a MyNotes server.
+// New tokens stay in memory only. Previously opted-in tab sessions may be restored until expiry.
 window.myNotes = (() => {
     let token = null, expires = 0, generation = 0;
     const sessionKey = "mynotes.drive.session.v1";
+    const disconnectedKey = "mynotes.drive.disconnected.v1";
+    const scope = "https://www.googleapis.com/auth/drive.appdata";
     const urls = new Set();
     const attachmentBlobs = new Map();
     const clientId = "326295053707-f40ph6e40br34gg6lmjrodghfsb80piv.apps.googleusercontent.com";
@@ -9,7 +11,12 @@ window.myNotes = (() => {
     function forgetSession() {
         try { sessionStorage.removeItem(sessionKey); } catch (_) { /* Storage may be unavailable. */ }
     }
-    function disconnect() { generation++; token = null; expires = 0; forgetSession(); clearMedia(); }
+    function disconnect(explicit = false) {
+        generation++; token = null; expires = 0; forgetSession(); clearMedia();
+        if (explicit) {
+            try { sessionStorage.setItem(disconnectedKey, "1"); } catch (_) {}
+        }
+    }
     function restore() {
         try {
             const saved = JSON.parse(sessionStorage.getItem(sessionKey) || "null");
@@ -23,29 +30,64 @@ window.myNotes = (() => {
             return true;
         } catch (_) { forgetSession(); return false; }
     }
-    function connect(rememberSession = false) {
+    function connect(automatic = false) {
         disconnect();
+        if (!automatic) {
+            try { sessionStorage.removeItem(disconnectedKey); } catch (_) {}
+        }
         const current = generation;
         return new Promise((resolve, reject) => {
             if (!window.google?.accounts?.oauth2) return reject(new Error("Google sign-in is not loaded. Refresh and try again."));
-            const client = google.accounts.oauth2.initTokenClient({
-                client_id: clientId,
-                scope: "https://www.googleapis.com/auth/drive.appdata",
-                callback: response => {
-                    if (current !== generation) return reject(new Error("Connection cancelled."));
-                    if (response.error || !response.access_token) return reject(new Error("Google authorization was not granted."));
-                    token = response.access_token;
-                    expires = Date.now() + Number(response.expires_in || 3600) * 1000;
-                    if (rememberSession) {
-                        try { sessionStorage.setItem(sessionKey, JSON.stringify({token, expires})); }
-                        catch (_) { /* Continue in memory if browser storage is unavailable. */ }
-                    }
-                    resolve(true);
-                },
-                error_callback: () => reject(new Error("Google sign-in was closed or blocked."))
-            });
-            client.requestAccessToken({prompt:"select_account"});
+            let settled = false;
+            let timeout;
+            function finish(error) {
+                if (settled) return;
+                settled = true;
+                if (timeout !== undefined) clearTimeout(timeout);
+                if (error) reject(error); else resolve(true);
+            }
+            try {
+                const client = google.accounts.oauth2.initTokenClient({
+                    client_id: clientId,
+                    scope,
+                    callback: response => {
+                        if (settled) return;
+                        if (current !== generation) return finish(new Error("Connection cancelled."));
+                        if (response.error || !response.access_token)
+                            return finish(new Error("Google authorization was not granted."));
+                        token = response.access_token;
+                        expires = Date.now() + Number(response.expires_in || 3600) * 1000;
+                        finish();
+                    },
+                    error_callback: () => finish(new Error("Google sign-in was closed or blocked."))
+                });
+                // Do not force account selection unless the user needs to connect manually.
+                // An automatic attempt may be blocked by Google or browser popup policies.
+                if (automatic) timeout = setTimeout(() => finish(new Error("Automatic Google sign-in unavailable.")), 8000);
+                client.requestAccessToken({prompt: automatic ? "none" : "select_account"});
+            } catch (error) { finish(error); }
         });
+    }
+    async function connectAutomatically() {
+        // The published site makes one best-effort silent attempt before rendering the fallback.
+        // Google may require a gesture or block a popup. In local/debug sessions, don't
+        // invoke GIS at startup without activation (the VS debugger can break in GIS).
+        const published = window.location.protocol === "https:" &&
+            window.location.hostname === "mynotes.craiggriffiths.co.uk";
+        const canAttempt = () => published || navigator.userActivation?.isActive === true;
+        if (!canAttempt()) return false;
+        try {
+            // Respect an explicit disconnect even if the user reloads this tab.
+            if (sessionStorage.getItem(disconnectedKey)) return false;
+        } catch (_) {}
+        // GIS loads asynchronously; let it initialise before making one silent attempt.
+        const deadline = Date.now() + 5000;
+        while (!window.google?.accounts?.oauth2 && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 100));
+        // User activation can expire while the asynchronously loaded GIS script initializes.
+        if (!window.google?.accounts?.oauth2 || !canAttempt()) return false;
+        try { return await connect(true); }
+        catch (_) { return false; }
     }
     async function request(path, method = "GET") {
         if (!token || Date.now() >= expires - 30000) {
@@ -237,5 +279,5 @@ window.myNotes = (() => {
         const remaining = await list();
         return {deleted, remaining:remaining.length};
     }
-    return {clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,restore,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
+    return {clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,connectAutomatically,restore,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
 })();
