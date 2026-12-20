@@ -70,7 +70,7 @@ window.myNotes = (() => {
     async function list() {
         const files = []; let page = "";
         do {
-            const q = new URLSearchParams({spaces:"appDataFolder",pageSize:"1000",fields:"nextPageToken,files(id,name,size)"});
+            const q = new URLSearchParams({spaces:"appDataFolder",pageSize:"1000",fields:"nextPageToken,files(id,name,size,appProperties)"});
             if(page) q.set("pageToken",page);
             const result = await (await request("files?" + q)).json();
             files.push(...(result.files || [])); page = result.nextPageToken || "";
