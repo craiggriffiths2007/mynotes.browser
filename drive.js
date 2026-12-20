@@ -1,12 +1,29 @@
-// Tokens remain in this page's memory only. Never persist them or send them to a MyNotes server.
+// Tokens stay in memory unless the user opts in to tab-scoped session restoration. Never use localStorage or send them to a MyNotes server.
 window.myNotes = (() => {
     let token = null, expires = 0, generation = 0;
+    const sessionKey = "mynotes.drive.session.v1";
     const urls = new Set();
     const attachmentBlobs = new Map();
     const clientId = "326295053707-f40ph6e40br34gg6lmjrodghfsb80piv.apps.googleusercontent.com";
     function clearMedia() { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); attachmentBlobs.clear(); }
-    function disconnect() { generation++; token = null; expires = 0; clearMedia(); }
-    function connect() {
+    function forgetSession() {
+        try { sessionStorage.removeItem(sessionKey); } catch (_) { /* Storage may be unavailable. */ }
+    }
+    function disconnect() { generation++; token = null; expires = 0; forgetSession(); clearMedia(); }
+    function restore() {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(sessionKey) || "null");
+            if (!saved || typeof saved.token !== "string" || !saved.token ||
+                !Number.isFinite(saved.expires) || Date.now() >= saved.expires - 30000) {
+                forgetSession();
+                return false;
+            }
+            token = saved.token;
+            expires = saved.expires;
+            return true;
+        } catch (_) { forgetSession(); return false; }
+    }
+    function connect(rememberSession = false) {
         disconnect();
         const current = generation;
         return new Promise((resolve, reject) => {
@@ -19,6 +36,10 @@ window.myNotes = (() => {
                     if (response.error || !response.access_token) return reject(new Error("Google authorization was not granted."));
                     token = response.access_token;
                     expires = Date.now() + Number(response.expires_in || 3600) * 1000;
+                    if (rememberSession) {
+                        try { sessionStorage.setItem(sessionKey, JSON.stringify({token, expires})); }
+                        catch (_) { /* Continue in memory if browser storage is unavailable. */ }
+                    }
                     resolve(true);
                 },
                 error_callback: () => reject(new Error("Google sign-in was closed or blocked."))
@@ -27,13 +48,19 @@ window.myNotes = (() => {
         });
     }
     async function request(path, method = "GET") {
-        if (!token || Date.now() >= expires - 30000) throw new Error("Google session expired. Connect again.");
+        if (!token || Date.now() >= expires - 30000) {
+            forgetSession();
+            throw new Error("Google session expired. Connect again.");
+        }
         const current = generation;
         const response = await fetch("https://www.googleapis.com/drive/v3/" + path, {
             method, headers: {Authorization: "Bearer " + token}, cache:"no-store", redirect:"error"
         });
         if (current !== generation) throw new Error("Session changed.");
-        if (response.status === 401) throw new Error("Google session expired. Connect again.");
+        if (response.status === 401) {
+            forgetSession();
+            throw new Error("Google session expired. Connect again.");
+        }
         if (!response.ok) throw new Error("Google Drive request failed (HTTP " + response.status + ").");
         return response;
     }
@@ -43,7 +70,7 @@ window.myNotes = (() => {
     async function list() {
         const files = []; let page = "";
         do {
-            const q = new URLSearchParams({spaces:"appDataFolder",pageSize:"100",fields:"nextPageToken,files(id,name,size)"});
+            const q = new URLSearchParams({spaces:"appDataFolder",pageSize:"1000",fields:"nextPageToken,files(id,name,size)"});
             if(page) q.set("pageToken",page);
             const result = await (await request("files?" + q)).json();
             files.push(...(result.files || [])); page = result.nextPageToken || "";
@@ -210,5 +237,5 @@ window.myNotes = (() => {
         const remaining = await list();
         return {deleted, remaining:remaining.length};
     }
-    return {clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
+    return {clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,restore,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
 })();
