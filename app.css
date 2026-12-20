@@ -28,3 +28,12 @@ header{flex-wrap:nowrap;gap:10px}.header-icon{background:transparent;color:white
 .month-more{font-size:12px;color:#63768b;padding-left:3px}
 .date-choice:hover{background:#e2ebf6}
 @media(max-width:700px){.month-page{padding:10px}.month-toolbar{gap:6px}.month-navigation{gap:4px}.month-navigation h2{min-width:0;font-size:18px}.month-arrow{min-width:36px;padding:6px 10px}.month-day{min-height:112px;padding:8px}.month-note{flex-direction:column;gap:0}}
+
+/* Match the server-hosted MyNotes branding. */
+header .brand { display:flex; align-items:center; gap:12px; min-width:0; font-size:23px; font-weight:600; }
+.brand img { display:block; width:48px; height:48px; object-fit:contain; flex-shrink:0; }
+@media (min-width:701px) { header { padding:13px 24px; } }
+@media (max-width:700px) {
+    header .brand { gap:8px; font-size:18px; }
+    .brand img { width:36px; height:36px; }
+}
