@@ -126,7 +126,7 @@ window.myNotes = (() => {
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)), x=>x.toString(16).padStart(2,"0")).join("");
         if (current !== generation) throw new Error("Session changed.");
         if(digest !== hash.toLowerCase()) throw new Error("Attachment integrity check failed.");
-        const mime = {".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".mp4":"video/mp4",".mov":"video/quicktime",".3gp":"video/3gpp"}[extension];
+        const mime = {".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".m4a":"audio/mp4",".mp4":"video/mp4",".mov":"video/quicktime",".3gp":"video/3gpp"}[extension];
         if(!mime) throw new Error("Unsupported attachment.");
         const blob = new Blob([bytes],{type:mime});
         const url = URL.createObjectURL(blob); urls.add(url); attachmentBlobs.set(url,blob); return url;
@@ -256,6 +256,43 @@ window.myNotes = (() => {
         items.push({name:"manifest.json",blob:new Blob([JSON.stringify({format:"MyNotes Google Drive export",exportedUtc:new Date().toISOString(),files:manifest},null,2)],{type:"application/json"})});
         await zip(items,"MyNotes-Google-Drive-"+new Date().toISOString().slice(0,10)+".zip",session);
     }
+    // Build the human-readable archive incrementally; no private files leave this browser.
+    let htmlExport = null;
+    function beginHtmlExport() {
+        if (htmlExport) throw new Error("A note export is already running.");
+        htmlExport = {session:generation,items:[],total:0};
+    }
+    function addHtmlExportItem(state, name, blob) {
+        if(state !== htmlExport || state.session !== generation) throw new Error("Session changed.");
+        state.total += blob.size;
+        if(state.total > 512*1024*1024) throw new Error("This export exceeds the browser's 512 MiB export limit.");
+        if(state.items.length >= 65535) throw new Error("Too many files for a single ZIP.");
+        state.items.push({name,blob});
+    }
+    async function appendHtmlExport(pagePath, html, media, drawings) {
+        const state=htmlExport;
+        if(!state || state.session !== generation) throw new Error("Session changed.");
+        addHtmlExportItem(state,pagePath,new Blob([html],{type:"text/html;charset=utf-8"}));
+        for(const item of media) {
+            if(state.session !== generation || state !== htmlExport) throw new Error("Session changed.");
+            if(state.total + Number(item.size || 0) > 512*1024*1024)
+                throw new Error("This export exceeds the browser's 512 MiB export limit.");
+            const bytes=await (await request("files/"+encodeURIComponent(item.fileId)+"?alt=media")).arrayBuffer();
+            const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+            if(digest !== item.hash.toLowerCase()) throw new Error("Attachment integrity check failed.");
+            addHtmlExportItem(state,item.path,new Blob([bytes]));
+        }
+        for(const item of drawings) addHtmlExportItem(state,item.path,await drawingBlob(item.json));
+    }
+    async function finishHtmlExport(index,navigation) {
+        const state=htmlExport;
+        if(!state) throw new Error("No export is running.");
+        addHtmlExportItem(state,"index.html",new Blob([index],{type:"text/html;charset=utf-8"}));
+        addHtmlExportItem(state,"navigation.js",new Blob([navigation],{type:"text/javascript;charset=utf-8"}));
+        await zip(state.items,"MyNotes-HTML-"+new Date().toISOString().slice(0,10)+".zip",state.session);
+        htmlExport=null;
+    }
+    function cancelHtmlExport() { htmlExport=null; }
     async function clearStorage(expectedAccount, expectedIds) {
         const session = generation;
         const user = await account();
@@ -279,5 +316,5 @@ window.myNotes = (() => {
         const remaining = await list();
         return {deleted, remaining:remaining.length};
     }
-    return {clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,connectAutomatically,restore,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
+    return {beginHtmlExport,appendHtmlExport,finishHtmlExport,cancelHtmlExport,clearStorage,completeBackup,downloadDrawing,downloadAllDrawings,downloadArchive,connect,connectAutomatically,restore,disconnect,account,list,read,attachment,download,exportText,clearMedia,renderReport,renderDrawing,print:()=>window.print()};
 })();
